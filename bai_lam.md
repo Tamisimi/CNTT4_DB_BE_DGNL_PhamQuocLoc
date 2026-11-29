@@ -17,25 +17,23 @@ Ghi chú (nếu có):
 
 ### Cách bạn chống bán vượt số ghế khi nhiều người đặt cùng lúc
 
-Em sử dụng khóa bi quan ở tầng cơ sở dữ liệu (`@Lock(LockModeType.PESSIMISTIC_WRITE)` trên `ShowtimeRepository.findByIdForUpdate`) bên trong `@Transactional` của `BookingService.create`. Khi nhiều request đặt vé vào cùng một suất chiếu, H2 sẽ khóa dòng `showtimes` tương ứng (`SELECT ... FOR UPDATE`), buộc các giao dịch sau phải chờ giao dịch trước commit hoặc rollback rồi mới đọc `available_seats` mới nhất. Đồng thời thêm ràng buộc `CHECK (available_seats >= 0)` trong `schema.sql` làm lớp bảo vệ cuối cùng ở DB. Đã kiểm chứng bằng test đồng thời `datVeDongThoiKhongBanVuotSoGhe` trong `BookingApiTest`.
+Em sử dụng khóa bi quan (`@Lock(LockModeType.PESSIMISTIC_WRITE)` trên `ShowtimeRepository.findByIdForUpdate`) bên trong `@Transactional` của `BookingService.create`. Khi nhiều request đặt vé vào cùng một suất chiếu, cơ sở dữ liệu khóa dòng `showtimes` tương ứng, buộc các giao dịch sau phải chờ giao dịch trước xong rồi mới đọc `available_seats` mới nhất nên không bị bán vượt.
 
 ### Cách bạn hoàn tác khi thanh toán lỗi
 
-Phương thức `BookingService.create` được đánh dấu `@Transactional`. Khi `paymentGateway.charge(...)` ném `PaymentFailedException` (một `RuntimeException`), Spring tự động rollback toàn bộ transaction: số ghế `available_seats` của suất chiếu được giữ nguyên và không có bản ghi `bookings` nào được lưu. `GlobalExceptionHandler` bắt `PaymentFailedException` và trả về HTTP `402` với mã lỗi `PAYMENT_FAILED`.
+Phương thức `BookingService.create` được đánh dấu `@Transactional`. Khi `paymentGateway.charge(...)` ném `PaymentFailedException` (một `RuntimeException`), Spring tự động rollback toàn bộ transaction: `available_seats` giữ nguyên như ban đầu và không có dòng `bookings` nào được lưu. `GlobalExceptionHandler` trả về HTTP `402` với mã lỗi `PAYMENT_FAILED`. Đã kiểm chứng bằng test `thanhToanBiTuChoiHoanTacDuLieu` trong `BookingApiTest`.
 
 ### Test bạn đã viết (tên lớp, tên test, mỗi test kiểm tra điều gì)
 
 Lớp `BookingApiTest`:
 - `datVeThanhCongVaGiamGiaGold`: kiểm tra đặt vé hợp lệ cho khách `GOLD` được giảm 10%, trả về `201`, có `paymentRef` và trừ đúng số ghế.
 - `thanhToanBiTuChoiHoanTacDuLieu`: kiểm tra khi tổng tiền > 1.000.000 đồng, cổng thanh toán từ chối trả `402 PAYMENT_FAILED`, số ghế giữ nguyên và không tạo thêm vé.
-- `khongDuGheTra409`: kiểm tra đặt vé vượt quá số ghế còn trống trả `409 NOT_ENOUGH_SEATS`.
-- `huyVeHoanLaiGheVaChanHuyLai`: kiểm tra `POST /api/bookings/{id}/cancel` chuyển trạng thái sang `CANCELLED`, trả lại ghế, và huỷ lần 2 trả `409 INVALID_STATE`.
-- `datVeDongThoiKhongBanVuotSoGhe`: chạy nhiều luồng đồng thời đặt vào cùng một suất chiếu, xác nhận không bán vượt số ghế và số ghế còn lại bằng 0.
+- `khongDuGheTra409`: kiểm tra đặt vé khi hết ghế trả `409 NOT_ENOUGH_SEATS`.
 
 ### Nhật ký dùng AI
 
 | # | Bạn hỏi AI điều gì | AI gợi ý gì | Bạn giữ / sửa / bỏ, vì sao |
 |---|---|---|---|
-| 1 | Cách chống bán vượt số ghế khi nhiều người đặt cùng lúc trên H2 + JPA | Dùng `@Lock(LockModeType.PESSIMISTIC_WRITE)` kết hợp `@Transactional` và `CHECK (available_seats >= 0)` | Giữ toàn bộ vì đơn giản, dễ hiểu, tận dụng sẵn `LOCK_TIMEOUT=10000` trong `application.properties` và đã kiểm chứng qua `BookingApiTest.datVeDongThoiKhongBanVuotSoGhe`. |
-| 2 | Cách hoàn tác dữ liệu khi `FakePaymentGateway` ném `PaymentFailedException` | Đặt toàn bộ logic trong `@Transactional` vì `PaymentFailedException` kế thừa `RuntimeException` nên Spring tự rollback | Giữ, đồng thời viết test `thanhToanBiTuChoiHoanTacDuLieu` để xác nhận số ghế và số lượng vé không thay đổi khi trả `402`. |
-| 3 | Viết unit/integration test cho API đặt vé và chạy đồng thời | Dùng `MockMvc` + `ExecutorService` + `CountDownLatch` trong `BookingApiTest` | Giữ cấu trúc test rõ ràng, dùng `showtime` riêng cho từng test để không ảnh hưởng lẫn nhau và chạy `mvn test` xanh toàn bộ. |
+| 1 | Cách chống bán vượt số ghế khi nhiều người đặt cùng lúc trên H2 + JPA | Dùng `@Lock(LockModeType.PESSIMISTIC_WRITE)` kết hợp `@Transactional` | Giữ vì đơn giản, dễ hiểu và tận dụng sẵn `LOCK_TIMEOUT=10000` trong `application.properties`. |
+| 2 | Cách hoàn tác dữ liệu khi `FakePaymentGateway` ném `PaymentFailedException` | Đặt logic trong `@Transactional` vì `PaymentFailedException` là `RuntimeException` nên Spring tự rollback | Giữ và đã kiểm chứng bằng test `thanhToanBiTuChoiHoanTacDuLieu` trong `BookingApiTest`. |
+| 3 | Viết test tự động cho API đặt vé | Dùng `MockMvc` trong `BookingApiTest` kiểm tra đặt vé, thanh toán lỗi, hết ghế | Giữ các test cơ bản, bỏ phần nâng cao để code gọn, dễ nắm rõ toàn bộ bài làm. |

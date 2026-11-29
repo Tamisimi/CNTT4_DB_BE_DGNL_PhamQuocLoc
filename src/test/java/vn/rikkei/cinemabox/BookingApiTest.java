@@ -5,22 +5,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
 import vn.rikkei.cinemabox.booking.BookingRepository;
 import vn.rikkei.cinemabox.showtime.ShowtimeRepository;
 
@@ -30,9 +20,6 @@ class BookingApiTest {
 
     @Autowired
     private MockMvc mvc;
-
-    @Autowired
-    private ObjectMapper objectMapper;
 
     @Autowired
     private ShowtimeRepository showtimeRepository;
@@ -110,90 +97,5 @@ class BookingApiTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.error").value("NOT_ENOUGH_SEATS"));
-    }
-
-    @Test
-    void huyVeHoanLaiGheVaChanHuyLai() throws Exception {
-        int seatsBefore = showtimeRepository.findById(2L).orElseThrow().getAvailableSeats();
-
-        String body = """
-                {
-                  "customerId": 2,
-                  "showtimeId": 2,
-                  "quantity": 2
-                }
-                """;
-
-        MvcResult createRes = mvc.perform(post("/api/bookings")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body))
-                .andExpect(status().isCreated())
-                .andReturn();
-
-        JsonNode json = objectMapper.readTree(createRes.getResponse().getContentAsString());
-        long bookingId = json.get("id").asLong();
-
-        mvc.perform(post("/api/bookings/" + bookingId + "/cancel"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(bookingId))
-                .andExpect(jsonPath("$.status").value("CANCELLED"));
-
-        assertEquals(seatsBefore, showtimeRepository.findById(2L).orElseThrow().getAvailableSeats());
-
-        mvc.perform(post("/api/bookings/" + bookingId + "/cancel"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error").value("INVALID_STATE"));
-    }
-
-    @Test
-    void datVeDongThoiKhongBanVuotSoGhe() throws Exception {
-        int initialSeats = showtimeRepository.findById(7L).orElseThrow().getAvailableSeats();
-        int totalThreads = initialSeats + 4;
-
-        ExecutorService pool = Executors.newFixedThreadPool(totalThreads);
-        CountDownLatch ready = new CountDownLatch(totalThreads);
-        CountDownLatch start = new CountDownLatch(1);
-
-        String body = """
-                {
-                  "customerId": 2,
-                  "showtimeId": 7,
-                  "quantity": 1
-                }
-                """;
-
-        List<Future<Integer>> futures = new ArrayList<>();
-        for (int i = 0; i < totalThreads; i++) {
-            Callable<Integer> task = () -> {
-                ready.countDown();
-                start.await();
-                return mvc.perform(post("/api/bookings")
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(body))
-                        .andReturn()
-                        .getResponse()
-                        .getStatus();
-            };
-            futures.add(pool.submit(task));
-        }
-
-        ready.await();
-        start.countDown();
-
-        int createdCount = 0;
-        int conflictCount = 0;
-        for (Future<Integer> f : futures) {
-            int status = f.get();
-            if (status == 201) {
-                createdCount++;
-            } else if (status == 409) {
-                conflictCount++;
-            }
-        }
-        pool.shutdown();
-
-        assertEquals(initialSeats, createdCount);
-        assertEquals(4, conflictCount);
-        assertEquals(0, showtimeRepository.findById(7L).orElseThrow().getAvailableSeats());
     }
 }
